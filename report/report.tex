@@ -1,0 +1,516 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+\title{Where AI Benchmarks Saturate: Question-Level Study}
+\author{}
+\date{\today}
+
+\newcommand{\ind}{\mathbf{1}}
+
+\begin{document}
+\maketitle
+
+\section{Motivation}
+
+AI benchmarks are usually summarized by aggregate leaderboard scores. Recent
+work argues that many benchmarks are beginning to plateau
+\cite{akhtar2026plateau}. This is an important observation, but it is mainly an
+aggregate-score statement: it asks whether top model scores are compressed so
+tightly that, because accuracy is estimated from a finite set of questions, the
+leaderboard can no longer reliably rank the models. Concretely, if
+$s_1\geq \cdots \geq s_k$ are the top $k$ leaderboard scores and
+$\operatorname{SE}_{\Delta}$ is the estimated standard error of the gap
+$\Delta=s_1-s_k$, Akhtar et al.\ \cite{akhtar2026plateau} define a normalized
+score range
+\[
+    R_{\mathrm{norm}} = \frac{s_1-s_k}{\operatorname{SE}_{\Delta}}
+\]
+and a saturation index
+\[
+    S_{\mathrm{index}} = \exp(-R_{\mathrm{norm}}^2).
+\]
+Small $R_{\mathrm{norm}}$, or equivalently large $S_{\mathrm{index}}$, means
+that the top scores are close relative to evaluation uncertainty.
+
+We want to study the same idea at the question level. Instead of asking only
+whether models have similar benchmark scores, we ask whether they get the
+same questions right or wrong. This matters because models can have similar
+accuracies while exhibiting very different capabilities. For example,
+suppose the last few model generations all get around 30\% accuracy on a
+benchmark. Under a score-compression metric, the benchmark may look saturated,
+but the question-level picture could be different:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item If the models mostly get the same questions right or wrong, then it
+    makes sense to call the benchmark saturated for those models.
+    \item If their correctness patterns appear essentially random relative to
+    one another, then the benchmark may be uninformative because of noise
+    rather than saturation.
+    \item If they get different questions right or wrong in a structured way,
+    then we do not want to call the benchmark saturated: the benchmark may still
+    contain information about model performance, especially if the overlapping
+    questions in their correct-answer sets reveal nested improvements across
+    generations rather than just noise.
+\end{enumerate}
+
+Our goal is to define a question-level metric and local null-model test that
+distinguish these cases. Concretely, for each target model, we compare its
+correct and failure sets to the question-level profile of nearby lower-scoring
+models. The null model keeps the target model's overall accuracy fixed, but
+asks which questions it would answer correctly if its correct set were typical
+under this local profile. We then test two deviations from this null: whether
+the target model solves more locally hard questions than expected, which is
+evidence of structured improvement, and whether it fails more locally hard
+questions than expected, which is evidence of a persistent hard subset.
+\footnote{This is related to Homework 1 Question 1, ``Benchmarking models with
+(un)correlated errors.'' For a randomly drawn benchmark question $i$, let
+$s_i^A$ and $s_i^B$ be the correctness indicators for two models, and let
+$p_A=\mathbb{E}[s_i^A]$ and $p_B=\mathbb{E}[s_i^B]$ be their accuracies over the
+benchmark question distribution. If $\rho=\mathrm{Corr}(s_i^A,s_i^B)$, then
+$\mathrm{Var}(s_i^A-s_i^B)=p_A(1-p_A)+p_B(1-p_B)
+-2\rho\sqrt{p_A(1-p_A)p_B(1-p_B)}$. Thus positive correlation in model
+outcomes can make pairwise comparisons more precise \cite{zrnic2026hw1}. We
+expect most models to have positive correlation on a benchmark, since they are
+often affected by the same easy and hard questions. If a benchmark is saturated
+in a question-level sense, this correlation may become especially strong.
+However, correlation alone does not define saturation. The same positive
+correlation could arise from near-identical correct/failure sets, or from a
+nested improvement pattern in which a newer model preserves many of the older
+model's correct answers while solving additional questions.}
+
+\section{Statistical Test}
+
+We view the benchmark as $n$ questions sampled i.i.d. with replacement from an
+underlying question distribution. Let $s_i^{(m)}\in\{0,1\}$ indicate whether
+model $m$ answers sampled question $i$ correctly, for $m=1,\ldots,M$ and
+$i=1,\ldots,n$. The aggregate accuracy of model $m$ is the empirical mean
+\[
+    \hat p_m = \frac{1}{n}\sum_{i=1}^n s_i^{(m)}.
+\]
+
+We use the following algorithm.
+\begin{enumerate}[leftmargin=1.5em]
+    \item Sort all models once by empirical accuracy $\hat p_m$.
+    \item For each target model $m$, construct a reference set $R_m$ of nearby
+    lower-scoring models.
+    \item For this target model, estimate a question-level reference profile
+    $(\hat p_i^{(R_m)})_{i=1}^n$ from the models in $R_m$.
+    \item Conditional on the target model's total number of correct answers,
+    test whether its correct and failure sets are typical under this local
+    reference profile.
+\end{enumerate}
+
+\subsection{Reference bucket}
+
+For a target model $m$, the reference bucket contains lower-scoring models that
+are not already clearly separated from $m$ by aggregate accuracy. Let
+\[
+    \varepsilon_m
+    =
+    z_{1-\alpha_{\mathrm{agg}}/2}\,
+    \sqrt{\frac{\hat p_m(1-\hat p_m)}{n}}
+\]
+be a Wald confidence-band half-width around the target's own accuracy, with
+$z_{1-\alpha_{\mathrm{agg}}/2}=\Phi^{-1}(1-\alpha_{\mathrm{agg}}/2)$
+($z=1.96$ at $\alpha_{\mathrm{agg}}=0.05$). The reference bucket is
+\[
+    R_m
+    =
+    \big\{
+    m'\neq m:\
+    \hat p_m-\varepsilon_m\leq \hat p_{m'}\leq \hat p_m
+    \big\},
+\]
+i.e.\ lower-scoring models whose accuracy is within one $\alpha_{\mathrm{agg}}$-level
+band of the target. If $R_m$ is empty, no lower-scoring model is statistically
+local to $m$, so aggregate accuracy already separates $m$ from the field and we
+do not run the test for $m$.
+
+\subsection{Question-level reference profile}
+
+Given a reference set $R_m$, estimate the probability that a nearby lower-scoring
+model answers question $i$ correctly:
+\[
+    \hat p_i^{(R_m)}
+    =
+    \frac{\sum_{r\in R_m} s_i^{(r)}+\alpha}{|R_m|+2\alpha},
+\]
+where $\alpha>0$ is a small smoothing constant, such as $\alpha=1/2$. The vector
+$(\hat p_1^{(R_m)},\ldots,\hat p_n^{(R_m)})$ is the empirical item-difficulty
+profile of the local reference models.
+
+Let
+\[
+    S_m = \sum_{i=1}^n s_i^{(m)}
+\]
+be the number of questions solved by the target model. The target model's
+correct set is $C_m=\{i:s_i^{(m)}=1\}$, with $|C_m|=S_m$.
+
+\subsection{Null hypothesis}
+
+The local saturation null is that the target model solves each question
+independently with the local reference probability:
+\[
+    H_{0,m}:\quad
+    s_i^{(m)}\sim \mathrm{Bernoulli}\big(\hat p_i^{(R_m)}\big)
+    \ \text{independently across } i=1,\ldots,n.
+\]
+Equivalently, the null puts the product distribution on all correct sets
+$C\subseteq\{1,\ldots,n\}$:
+\[
+    \mathbb{P}_{0,m}(C_m=C)
+    =
+    \prod_{i\in C}\hat p_i^{(R_m)}
+    \prod_{i\notin C}\big(1-\hat p_i^{(R_m)}\big).
+\]
+We do not condition on the total score $S_m$: under the null, the number of
+questions the target solves is itself random, with mean
+$\sum_{i=1}^n \hat p_i^{(R_m)}$. As a result the test compares the target's
+correct set to the local reference profile both in \emph{how many} questions it
+solves and in \emph{which} questions, rather than holding the count fixed. The
+smoothing constant ensures $0<\hat p_i^{(R_m)}<1$, so the null assigns positive
+probability to every correct set.
+
+\subsection{Test statistics}
+
+Let $q_i^{(R_m)}=1-\hat p_i^{(R_m)}$, the estimated probability that a local
+reference model fails question $i$. We use $q_i^{(R_m)}$ as a local hardness
+weight. Under $H_{0,m}$, draw $B$ Monte Carlo correct sets
+$C^{(b)}\sim \mathbb{P}_{0,m}$ by flipping, for each draw, an independent coin
+$Z_i^{(b)}\sim \mathrm{Bernoulli}(\hat p_i^{(R_m)})$ per question and setting
+$C^{(b)}=\{i:Z_i^{(b)}=1\}$. Here Monte Carlo means repeatedly sampling
+hypothetical correct sets from the fitted local null distribution, not
+resampling a new benchmark.
+
+\paragraph{Solved-question novelty.}
+The first test asks whether model $m$ solves unusually many questions that the
+local reference models usually miss. Define
+\[
+    T_m^{\mathrm{solve}}
+    =
+    \sum_{i=1}^n s_i^{(m)}q_i^{(R_m)}.
+\]
+For each null draw, compute
+\[
+    T_b^{\mathrm{solve}}
+    =
+    \sum_{i\in C^{(b)}}q_i^{(R_m)}.
+\]
+The one-sided Monte Carlo $p$-value is estimated by
+\[
+    \widehat{\mathrm{pval}}_m^{\mathrm{solve}}
+    =
+    \frac{1+\sum_{b=1}^B
+    \mathbf{1}\{T_b^{\mathrm{solve}}\geq T_m^{\mathrm{solve}}\}}{B+1}.
+\]
+A small $\widehat{\mathrm{pval}}_m^{\mathrm{solve}}$ is evidence against local
+saturation: the target model accumulates more local hardness on its solved
+questions than the local reference profile predicts, solving more of, and harder,
+reference-hard questions.
+
+\paragraph{Persistent-failure overlap.}
+The second test asks whether model $m$ continues to fail unusually many of the
+same hard questions as the local reference models. Define
+\[
+    T_m^{\mathrm{fail}}
+    =
+    \sum_{i=1}^n (1-s_i^{(m)})q_i^{(R_m)}.
+\]
+For the same null draws, compute
+\[
+    T_b^{\mathrm{fail}}
+    =
+    \sum_{i\notin C^{(b)}}q_i^{(R_m)}.
+\]
+The one-sided Monte Carlo $p$-value is estimated by
+\[
+    \widehat{\mathrm{pval}}_m^{\mathrm{fail}}
+    =
+    \frac{1+\sum_{b=1}^B
+    \mathbf{1}\{T_b^{\mathrm{fail}}\geq T_m^{\mathrm{fail}}\}}{B+1}.
+\]
+A small $\widehat{\mathrm{pval}}_m^{\mathrm{fail}}$ is evidence for a persistent
+hard subset: the target model's failures are more concentrated on locally hard
+questions than the null predicts.
+
+For any correct set, $T^{\mathrm{solve}}+T^{\mathrm{fail}}
+=\sum_{i=1}^n q_i^{(R_m)}$, where the sum is over all benchmark questions. Thus
+the two statistics are complementary directional views of the same weighted
+partition of questions, not independent tests. If
+neither tail is small, then the target model's correct and failure sets look
+typical relative to the local reference profile. The number of Monte Carlo
+draws $B$ should be chosen before looking at the results: the smallest nonzero
+$p$-value that can be reported is $1/(B+1)$, and the Monte Carlo standard error
+of a $p$-value estimate is approximately $\sqrt{p(1-p)/B}$.\footnote{If
+$N_B$ is the number of Monte Carlo draws whose statistic is at least as extreme
+as the observed statistic, then conditionally on the fitted null
+$N_B\sim \mathrm{Binomial}(B,p)$. Thus $N_B/B$ has standard error
+$\sqrt{p(1-p)/B}$. The $+1$ correction in the reported $p$-value changes this
+only by lower-order terms.} In practice, $B=10{,}000$ is enough for tests at the
+$5\%$ level, while $B=50{,}000$ or larger is preferable for $1\%$-level tests or
+borderline cases.
+
+\section{Results}
+
+\subsection{Model-Level Results}
+
+The formal test is model-level and local: for each target model $m$, relative
+to its reference bucket $R_m$, it classifies the target as showing structured
+improvement, persistent failure overlap, or typical behavior under the local
+null. It is not an individual hypothesis test for every question.
+
+We run the solved-question novelty test on MMLU-Pro with smoothing $\alpha=1/2$
+and $B=10{,}000$ Monte Carlo draws, on all $2207$ models with a nonempty
+reference bucket (the $5$ highest-scoring models have $|R_m|=0$ and are not
+tested). The smallest reportable $p$-value is $1/(B+1)\approx10^{-4}$, and each
+estimate carries a Monte Carlo standard deviation
+$\mathrm{SD}=\sqrt{\hat p(1-\hat p)/B}$, which is below $10^{-4}$ at the floor and
+at most $\approx 5\times10^{-3}$ near $\hat p=1/2$. At level $0.05$, $690$ of the
+$2207$ tested models ($31\%$) reject the local null in the solve direction.
+
+Figure~\ref{fig:solve-pval} plots the per-model $p$-value against model rank.
+The $p$-values are strongly bimodal: rejections pile up at the Monte Carlo
+floor, while non-rejections concentrate near $1$. Crucially, the rejections are
+spread across the entire accuracy range rather than confined to the top, as
+Figure~\ref{fig:accuracy-sig} shows by coloring the sorted accuracy curve red
+(rejects, $p<0.05$) versus blue (does not reject). Significance is therefore not
+a simple function of aggregate accuracy.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/solve_test_pval_all.png}
+    \caption{Solved-question novelty $p$-value per model (log scale) against rank
+    by increasing mean accuracy, for all $2207$ tested models ($B=10{,}000$). Red:
+    $p<0.05$. Dashed line: $0.05$ level; dotted line: Monte Carlo floor
+    $1/(B+1)$.}
+    \label{fig:solve-pval}
+\end{figure}
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/accuracy_sorted_sig_all.png}\\[4pt]
+    \includegraphics[width=0.49\linewidth]{figures/accuracy_sorted_sig_top100.png}
+    \includegraphics[width=0.49\linewidth]{figures/accuracy_sorted_sig_top20.png}
+    \caption{Sorted mean-accuracy curve colored by the solve test. Red: rejects
+    the local null at $p<0.05$; blue: does not reject; gray: not tested
+    ($|R_m|=0$). Top: all models. Bottom: top $100$ and top $20$ zooms.}
+    \label{fig:accuracy-sig}
+\end{figure}
+
+\subsection{Question-Level Results}
+
+The question-level information comes from the contributions to the statistics:
+questions with large $s_i^{(m)}q_i^{(R_m)}$ drive the structured-improvement
+signal, while questions with large $(1-s_i^{(m)})q_i^{(R_m)}$ drive the
+persistent-hard signal. For each target model, we can rank questions by these
+contributions, and then aggregate the rankings or contribution values across
+target models. This gives a question-level diagnosis of which items are solved
+over time, remain persistently hard, or no longer provide useful signal.
+
+\subsection{Visualization}
+
+Before the question-level views, Figure~\ref{fig:accuracy} summarizes the
+model-level accuracies. The left panel plots the mean accuracy $\hat p_m$ of
+each model against its rank when models are sorted by increasing accuracy; the
+curve spans roughly $0.10$ to $0.73$ and is smooth except for a sharp rise among
+the very top models. The right panel plots $\hat p_m$ against model release
+date, with a best-so-far line tracking the running maximum accuracy. The
+frontier advances in discrete jumps rather than continuously.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.49\linewidth]{figures/accuracy_sorted_mmlu-pro.png}
+    \includegraphics[width=0.49\linewidth]{figures/accuracy_over_time_mmlu-pro.png}
+    \caption{Model-level mean accuracy on MMLU-Pro. Left: $\hat p_m$ vs.\ rank by
+    increasing accuracy. Right: $\hat p_m$ vs.\ release date (scatter), with the
+    best-so-far accuracy (running maximum) in red.}
+    \label{fig:accuracy}
+\end{figure}
+
+Figure~\ref{fig:accuracy-zoom} zooms into the top $100$ and top $20$ models of
+the sorted accuracy curve. They form a tight cluster between roughly $0.53$ and
+$0.60$, followed by a sharp jump to a small group of leading models at $0.63$
+and $0.70$--$0.73$. This gap is why those leading models have empty reference
+buckets: no lower-scoring model lies within their Wald band.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.49\linewidth]{figures/accuracy_sorted_mmlu-pro_top100.png}
+    \includegraphics[width=0.49\linewidth]{figures/accuracy_sorted_mmlu-pro_top20.png}
+    \caption{Mean accuracy $\hat p_m$ by rank in the sorted accuracy curve. Left:
+    top $100$ models. Right: top $20$ models.}
+    \label{fig:accuracy-zoom}
+\end{figure}
+
+Figure~\ref{fig:heatmaps} visualizes the raw data and the local reference
+profiles on MMLU-Pro. In every heatmap, columns are models sorted by increasing
+mean accuracy $\hat p_m$ and rows are questions sorted by increasing mean
+correctness across all models, so easy questions are at the top and hard
+questions at the bottom. The left panel shows the binary correctness matrix
+$s_i^{(m)}$. The right panel shows, for each model $m$, the smoothed local
+reference profile $\hat p_i^{(R_m)}$ (with smoothing $\alpha=1/2$): the average
+correctness on each question of the lower-scoring models in the reference bucket
+$R_m$. The right panel is a denoised version of the left, since each cell
+averages over the $|R_m|$ models in the bucket.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro.png}
+    \caption{All $2212$ models. Left: binary correctness $s_i^{(m)}$. Right:
+    local reference profile $\hat p_i^{(R_m)}$.}
+    \label{fig:heatmaps}
+\end{figure}
+
+Figures~\ref{fig:heatmaps-top100} and~\ref{fig:heatmaps-top20} zoom into the top
+$100$ and top $20$ models (the right-most columns) to make the per-model texture
+of the highest-scoring models visible. These are slices of the same matrices,
+not recomputed.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_top100.png}
+    \caption{Top $100$ models by mean accuracy. Same quantities as
+    Figure~\ref{fig:heatmaps}, restricted to the highest-scoring columns.}
+    \label{fig:heatmaps-top100}
+\end{figure}
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_top20.png}
+    \caption{Top $20$ models by mean accuracy. Same quantities as
+    Figure~\ref{fig:heatmaps}, restricted to the highest-scoring columns.}
+    \label{fig:heatmaps-top20}
+\end{figure}
+
+A small number of models (the very highest-scoring ones) have an empty reference
+bucket, $|R_m|=0$: no lower-scoring model lies within their Wald band. For these
+models the local test is undefined, and the smoothing fills their reference
+column with the flat prior value $\alpha/(2\alpha)=1/2$, visible as uniform
+stripes in the right panels above. Figure~\ref{fig:heatmaps-nonzero} repeats the
+heatmaps with these empty-bucket models removed ($2207$ of $2212$ models
+remain), so every column corresponds to a model for which the test is defined.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_nonzero.png}\\[4pt]
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_nonzero_top100.png}\\[4pt]
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_nonzero_top20.png}
+    \caption{Heatmaps restricted to models with a nonempty reference bucket
+    ($|R_m|>0$). Top: all $2207$ such models. Middle: top $100$. Bottom: top
+    $20$. Same quantities and orderings as Figure~\ref{fig:heatmaps}.}
+    \label{fig:heatmaps-nonzero}
+\end{figure}
+
+For comparison, Figure~\ref{fig:heatmaps-alpha0} shows the same heatmaps with no
+smoothing ($\alpha=0$), so the reference profile is the raw bucket mean
+$\hat p_i^{(R_m)}=\frac{1}{|R_m|}\sum_{r\in R_m}s_i^{(r)}$. Without shrinkage the
+profile is pushed harder toward $0$ and $1$, especially for the top models whose
+buckets are small, and empty-bucket models are undefined and shown blank.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_alpha0.png}\\[4pt]
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_alpha0_top100.png}\\[4pt]
+    \includegraphics[width=\linewidth]{figures/heatmaps_mmlu-pro_alpha0_top20.png}
+    \caption{Unsmoothed reference profile ($\alpha=0$). Top: all models. Middle:
+    top $100$. Bottom: top $20$. Same quantities and orderings as
+    Figure~\ref{fig:heatmaps}; empty-bucket models are blank.}
+    \label{fig:heatmaps-alpha0}
+\end{figure}
+
+Figure~\ref{fig:bucket-sizes} reports the reference-bucket size $|R_m|$ for each
+model, ordered by increasing mean accuracy. The size is non-monotone: the Wald
+band half-width $\varepsilon_m=z_{1-\alpha_{\mathrm{agg}}/2}
+\sqrt{\hat p_m(1-\hat p_m)/n}$ is widest near $\hat p_m=1/2$, and the number of
+models that fall inside the band also depends on how densely the models are
+packed along the accuracy axis. The lowest-accuracy models have empty buckets,
+since no lower-scoring models lie within the band; for those models the test is
+not defined.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.49\linewidth]{figures/bucket_sizes_mmlu-pro_rank.png}
+    \includegraphics[width=0.49\linewidth]{figures/bucket_sizes_mmlu-pro_acc.png}
+    \caption{Reference-bucket size $|R_m|$ per model. Left: $x$-axis is model
+    rank by increasing mean accuracy. Right: $x$-axis is the mean accuracy
+    $\hat p_m$ itself.}
+    \label{fig:bucket-sizes}
+\end{figure}
+
+Figures~\ref{fig:bucket-sizes-top100} and~\ref{fig:bucket-sizes-top20} zoom into
+the top $100$ and top $20$ models. The buckets shrink sharply for the
+highest-scoring models, and several of the very top models have empty buckets
+($|R_m|=0$): no lower-scoring model lies within the Wald band, so the local test
+is undefined for them. Plotting against $\hat p_m$ (right panels) also exposes
+the accuracy gap between the top cluster of models and the rest, which the rank
+axis hides.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.49\linewidth]{figures/bucket_sizes_mmlu-pro_top100_rank.png}
+    \includegraphics[width=0.49\linewidth]{figures/bucket_sizes_mmlu-pro_top100_acc.png}
+    \caption{Reference-bucket size $|R_m|$ for the top $100$ models. Left: by
+    rank. Right: by mean accuracy $\hat p_m$.}
+    \label{fig:bucket-sizes-top100}
+\end{figure}
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.49\linewidth]{figures/bucket_sizes_mmlu-pro_top20_rank.png}
+    \includegraphics[width=0.49\linewidth]{figures/bucket_sizes_mmlu-pro_top20_acc.png}
+    \caption{Reference-bucket size $|R_m|$ for the top $20$ models. Left: by
+    rank. Right: by mean accuracy $\hat p_m$. Missing bars indicate empty
+    buckets.}
+    \label{fig:bucket-sizes-top20}
+\end{figure}
+
+\subsection{Dataset}
+
+We plan to apply this method to MMLU-Pro, a more challenging and
+reasoning-focused extension of MMLU \cite{wang2024mmlupro}. Our goal is to
+determine which questions have stopped providing useful signal. Preliminary
+results on the top 20 models suggest three broad regimes: easy questions where
+performance is already mostly saturated, very hard questions where models show
+little improvement, and medium-difficulty questions where most model differences
+appear.
+
+\begin{thebibliography}{9}
+
+\bibitem{akhtar2026plateau}
+Mubashara Akhtar, Anka Reuel, Prajna Soni, Sanchit Ahuja, Pawan Sasanka
+Ammanamanchi, Ruchit Rawal, Vil{\'e}m Zouhar, Srishti Yadav, Chenxi
+Whitehouse, Dayeon Ki, Jennifer Mickel, Leshem Choshen, Marek {\v S}uppa, Jan
+Batzner, Jenny Chim, Jeba Sania, Yanan Long, Hossein A. Rahmani, Christina
+Knight, Yiyang Nan, Jyoutir Raj, Yu Fan, Shubham Singh, Subramanyam Sahoo,
+Eliya Habba, Usman Gohar, Siddhesh Pawar, Robert Scholz, Arjun Subramonian,
+Jingwei Ni, Mykel Kochenderfer, Sanmi Koyejo, Mrinmaya Sachan, Stella
+Biderman, Zeerak Talat, Avijit Ghosh, and Irene Solaiman.
+\newblock \emph{When AI Benchmarks Plateau: A Systematic Study of Benchmark
+Saturation}.
+\newblock arXiv:2602.16763, 2026.
+\newblock \url{https://arxiv.org/abs/2602.16763}.
+
+\bibitem{wang2024mmlupro}
+Yubo Wang, Xueguang Ma, Ge Zhang, Yuansheng Ni, Abhranil Chandra, Shiguang
+Guo, Weiming Ren, Aaran Arulraj, Xuan He, Ziyan Jiang, Tianle Li, Max Ku, Kai
+Wang, Alex Zhuang, Rongqi Fan, Xiang Yue, and Wenhu Chen.
+\newblock \emph{MMLU-Pro: A More Robust and Challenging Multi-Task Language
+Understanding Benchmark}.
+\newblock NeurIPS Datasets and Benchmarks Track, 2024.
+\newblock \url{https://arxiv.org/abs/2406.01574}.
+
+\bibitem{zrnic2026hw1}
+Tijana Zrnic.
+\newblock \emph{STATS 357 / MS\&E 330 Homework 1: Benchmarks \& Overfitting,
+Question 1, Benchmarking Models with (Un)correlated Errors}.
+\newblock Stanford University course material, 2026.
+
+\end{thebibliography}
+
+\end{document}
